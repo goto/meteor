@@ -238,11 +238,26 @@ func (s *Sink) buildCompassData(anyData *anypb.Any) (map[string]interface{}, err
 }
 
 func replaceEmptyTableMapsWithNull(data map[string]interface{}) {
-	for _, key := range []string{dataFieldLabels, dataFieldPartitionDetail} {
-		if isEmptyStringMap(data[key]) {
-			data[key] = nil
+	if isEmptyStringMap(data[dataFieldLabels]) {
+		data[dataFieldLabels] = nil
+	}
+
+	if isEmptyStringMap(data[dataFieldPartitionDetail]) {
+		if hasNoPartitionFields(data) {
+			data[dataFieldPartitionDetail] = nil
+		} else {
+			delete(data, dataFieldPartitionDetail)
 		}
 	}
+}
+
+func hasNoPartitionFields(data map[string]interface{}) bool {
+	attrs, ok := data["attributes"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	fields, ok := attrs["partition_fields"].([]interface{})
+	return ok && len(fields) == 0
 }
 
 func isEmptyStringMap(v interface{}) bool {
