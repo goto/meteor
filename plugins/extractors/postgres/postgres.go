@@ -15,7 +15,7 @@ import (
 	"github.com/goto/meteor/registry"
 	"github.com/goto/meteor/utils"
 	"github.com/goto/salt/log"
-	_ "github.com/lib/pq" // register postgres driver
+	"github.com/lib/pq"
 	semconv "go.opentelemetry.io/otel/semconv/v1.20.0"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -52,10 +52,7 @@ type Extractor struct {
 	db          *sql.DB
 
 	// These below values are used to recreate a connection for each database
-	host     string
-	username string
-	password string
-	sslmode  string
+	connURL *url.URL
 }
 
 // New returns a pointer to an initialized Extractor Object
@@ -85,8 +82,9 @@ func (e *Extractor) Init(ctx context.Context, config plugins.Config) (err error)
 		return fmt.Errorf("create a client: %w", err)
 	}
 
-	if err := e.extractConnectionComponents(e.config.ConnectionURL); err != nil {
-		return fmt.Errorf("split host from connection string: %w", err)
+	e.connURL, err = url.Parse(e.config.ConnectionURL)
+	if err != nil {
+		return fmt.Errorf("parse connection URL: %w", err)
 	}
 
 	return nil
@@ -122,7 +120,7 @@ func (e *Extractor) Extract(ctx context.Context, emit plugins.Emit) error {
 		WHERE table_schema = 'public'
 		ORDER BY table_name;`
 
-		_, err = db.Exec(fmt.Sprintf("SET search_path TO %s, public;", database))
+		_, err = db.Exec(fmt.Sprintf("SET search_path TO %s, public;", pq.QuoteIdentifier(database)))
 		if err != nil {
 			e.logger.Error("failed to get tables, skipping database", "error", err)
 			continue
@@ -249,24 +247,19 @@ func isNullable(value string) bool {
 	return value == "YES"
 }
 
-// connection generates a connection string
+// connection opens a connection to the given database
 func (e *Extractor) connection(database string) (*sql.DB, error) {
-	connStr := fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=%s", e.username, e.password, e.host, database, e.sslmode)
-	return sql.Open("postgres", connStr)
+	return sql.Open("postgres", databaseURL(e.connURL, database))
 }
 
-// extractConnectionComponents extracts the components from the connection URL
-func (e *Extractor) extractConnectionComponents(connectionURL string) error {
-	connectionStr, err := url.Parse(connectionURL)
-	if err != nil {
-		return fmt.Errorf("parse connection URL: %w", err)
-	}
-	e.host = connectionStr.Host
-	e.username = connectionStr.User.Username()
-	e.password, _ = connectionStr.User.Password()
-	e.sslmode = connectionStr.Query().Get("sslmode")
+// databaseURL returns the connection URL pointing to the given database.
+// Credentials and database name are escaped as needed.
+func databaseURL(connURL *url.URL, database string) string {
+	u := *connURL
+	u.Path = "/" + database
+	u.RawPath = ""
 
-	return nil
+	return u.String()
 }
 
 // isExcludedDB checks if the given db is in the list of excluded databases
